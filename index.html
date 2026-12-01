@@ -186,10 +186,34 @@ function toMin(t) { const m = String(t || '').match(/^(\d{1,2})[:.](\d{2})$/); r
 function outToTime(s) { const m = String(s || '').match(/^(\d{1,2})[:.](\d{1,2})$/); return m ? m[1].padStart(2, '0') + ':' + m[2].padEnd(2, '0') : ''; }
 
 async function api(action, data) {
+  // บัตรผ่าน LINE หมดอายุ (เปิดหน้าค้างไว้นาน) → ขอใหม่อัตโนมัติก่อนส่ง
+  try { const t = liff.getDecodedIDToken(); if (t && t.exp && t.exp * 1000 < Date.now() + 60000) return relogin(action, data); } catch (_) {}
   const res = await fetch(CONFIG.API_URL, { method: 'POST', keepalive: action === 'saveDay', body: JSON.stringify(Object.assign({ action, idToken: S.idToken }, data || {})) });
   const j = await res.json();
-  if (!j.ok) throw new Error(j.error);
+  if (!j.ok) { if (/หมดเวลาเข้าระบบ/.test(j.error || '')) return relogin(action, data); throw new Error(j.error); }
   return j.data;
+}
+// เข้าระบบใหม่เงียบ ๆ แล้วกลับมาหน้าเดิม (ข้อมูลที่กำลังบันทึกจะส่งต่อให้หลังเข้าใหม่)
+function relogin(action, data) {
+  let last = 0; try { last = Number(sessionStorage.getItem('p4p:relogin')) || 0; } catch (_) {}
+  if (Date.now() - last < 60000) return Promise.reject(new Error('หมดเวลาเข้าระบบ กรุณาปิดแล้วเปิดใหม่จากเมนู LINE'));
+  try {
+    sessionStorage.setItem('p4p:relogin', String(Date.now()));
+    if (action === 'saveDay') localStorage.setItem('p4p:resend', JSON.stringify(data));
+    if (S.ym) sessionStorage.setItem('p4p:ym', S.ym);
+  } catch (_) {}
+  toast('กำลังเข้าระบบใหม่...');
+  setTimeout(() => {
+    if (liff.isInClient && liff.isInClient()) location.reload();
+    else { try { liff.logout(); } catch (_) {} liff.login({ redirectUri: location.href }); }
+  }, 300);
+  return new Promise(() => {});
+}
+async function resendPending() {
+  let b = null; try { b = JSON.parse(localStorage.getItem('p4p:resend') || 'null'); localStorage.removeItem('p4p:resend'); } catch (_) {}
+  if (!b) return;
+  try { await api('saveDay', b); toast('บันทึกวันที่ ' + b.day + ' แล้ว ✓'); if (S.page === 'log' && S.ym === b.ym && !S.dirty) { S.M = await api('month', { ym: S.ym }); startEdit(); draw(); } }
+  catch (e) { toast('วันที่ ' + b.day + ' ยังไม่ได้บันทึก: ' + e.message, true, 7000); }
 }
 
 // ---------- เริ่มต้น ----------
@@ -213,6 +237,7 @@ async function main() {
     S.today = d.today;
     if (!d.registered) { S.preM = null; return drawRegister(d); }
     S.initD = d;
+    resendPending();
     if (S.me) { S.me = d.me; S.pending = d.pending || 0; S.folderUrl = d.folderUrl || ''; if (S.page === 'log' && !S.dirty) draw(); drawNav(); }
     else afterLogin(d);
   } catch (e) { fail(e); }
@@ -228,6 +253,7 @@ function afterLogin(d) {
   S.me = d.me; S.pending = d.pending || 0; S.folderUrl = d.folderUrl || '';
   document.getElementById('hello').replaceChildren(h('span', {}, 'บันทึกงาน P4P · ' + S.me.pos), h('b', {}, 'สวัสดี ' + S.me.tab + ' 🌷'));
   S.ym = ymOf(S.today); S.sel = Number(S.today.slice(8, 10));
+  try { const back = sessionStorage.getItem('p4p:ym'); sessionStorage.removeItem('p4p:ym'); if (back && back !== S.ym) { S.ym = back; S.sel = 1; } } catch (_) {}
   const q = new URLSearchParams(location.search);
   const want = q.get('page') || (q.get('liff.state') || '').replace(/.*page=/, '');
   goPage(want === 'approve' && S.me.role === 'หัวหน้า' ? 'approve' : 'log');
